@@ -2407,3 +2407,73 @@ class OBEXTransferGuardTest(unittest.TestCase):
             ph._transfer_props("org.bluez.obex.Transfer1", {"Status": "complete"}, [], path="/t1")
         self.assertEqual(bodies, [False])
         self.assertEqual((ph.transfers, ph.guards), ({}, {}))
+
+
+class IdlePollTest(unittest.TestCase):
+    """Each BlueBubbles poll looks back a minute, so the last minute's messages come back every
+    3 seconds unchanged. The daemon still ran its whole-table merge passes and a commit on each
+    one, about 22% of a core on a 10,000-message history."""
+
+    def setUp(self):
+        try:
+            from pearmsg import daemon
+        except ImportError as e:
+            self.skipTest(f"daemon needs {e.name}")
+        self.daemon = daemon
+        self.s = store.Store(os.path.join(tempfile.mkdtemp(), "m.db"))
+        d = object.__new__(daemon.Daemon)
+        d.store, d._recheck, d.bb_state = self.s, False, {"state": "online"}
+        d._roots_asked, d.client = set(), None
+        d.calls = []
+        d._broadcast = d._broadcast_threads = d._identity_changed = lambda *a: None
+        d._notify = lambda *a: None
+        for name in ("merge_orphans", "merge_local_sends", "learn_self", "hide_phone_only"):
+            real = getattr(self.s, name)
+            setattr(self.s, name, lambda *a, _n=name, _r=real: (d.calls.append(_n), _r(*a))[1])
+        self.d = d
+        self.now = int(time.time() * 1000)
+
+    def _bb(self, guid, text, ms):
+        return {"guid": guid, "text": text, "dateCreated": ms, "isFromMe": False,
+                "handle": {"address": "+16135550150"},
+                "chats": [{"guid": "iMessage;-;+16135550150", "participants": [{"address": "+16135550150"}]}]}
+
+    def test_a_poll_with_nothing_new_scans_nothing(self):
+        got = [self._bb("G1", "hi", self.now - 5000)]
+        self.d._ingest_bb(got)
+        self.assertIn("merge_orphans", self.d.calls)
+        self.d.calls.clear()
+        self.d._ingest_bb(got)
+        self.assertEqual(self.d.calls, [])
+
+    def test_a_finished_send_is_merged_on_the_next_poll(self):
+        """The Mac's copy of your send can arrive before the send is marked sent; the next
+        poll still merges the two though it brings nothing new."""
+        got = [self._bb("G1", "hi", self.now - 5000)]
+        self.d._ingest_bb(got)
+        self.d.calls.clear()
+        self.d._recheck = True
+        self.d._ingest_bb(got)
+        self.assertIn("merge_local_sends", self.d.calls)
+        self.assertIn("hide_phone_only", self.d.calls)
+        self.d.calls.clear()
+        self.d._ingest_bb(got)
+        self.assertEqual(self.d.calls, [])
+
+    def test_queued_lookup_and_unmatched_scan_use_indexes(self):
+        plan = " ".join(r[3] for r in self.s.db.execute(
+            "EXPLAIN QUERY PLAN SELECT id FROM messages WHERE status='queued' ORDER BY ts"))
+        self.assertIn("messages_queued", plan)
+        self.assertEqual(self.s.db.execute("PRAGMA cache_size").fetchone()[0], -16000)
+
+    def test_a_dropped_client_stops_being_watched(self):
+        from gi.repository import GLib
+        a, b = socket.socketpair()
+        c = self.daemon.Conn(a)
+        c.watch = GLib.io_add_watch(a.fileno(), GLib.IO_IN, lambda *x: True)
+        self.d.conns = [c]
+        watch = c.watch
+        self.d._drop(c)
+        self.assertEqual(c.watch, 0)
+        self.assertIsNone(GLib.MainContext.default().find_source_by_id(watch))
+        b.close()

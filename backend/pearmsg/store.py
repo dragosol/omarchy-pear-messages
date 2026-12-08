@@ -173,6 +173,7 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
         self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA cache_size=-16000")   # 16 MB: the default 2 MB is smaller than the database
         for journal in (path + "-wal", path + "-shm"):
             _private(journal, 0o600)
         cols = {r[1] for r in self.db.execute("PRAGMA table_info(messages)")}
@@ -184,6 +185,8 @@ class Store:
                 self.db.execute(f"ALTER TABLE messages ADD COLUMN {col} {ddl}")
                 resync = resync or col in ("effect", "runs", "reply_to")
         self.db.execute("CREATE INDEX IF NOT EXISTS messages_reply ON messages(reply_to) WHERE reply_to!=''")
+        self.db.execute("CREATE INDEX IF NOT EXISTS messages_queued ON messages(ts) WHERE status='queued'")
+        self.db.execute("CREATE INDEX IF NOT EXISTS messages_no_bb ON messages(id) WHERE bb_guid IS NULL")
         if "deleted_until" not in {r[1] for r in self.db.execute("PRAGMA table_info(threads)")}:
             self.db.execute("ALTER TABLE threads ADD COLUMN deleted_until REAL NOT NULL DEFAULT 0")
         if "card" not in {r[1] for r in self.db.execute("PRAGMA table_info(contacts)")}:

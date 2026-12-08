@@ -184,6 +184,9 @@ class Daemon:
         self._media_slots = threading.BoundedSemaphore(MEDIA_SLOTS)
         self._media_jobs = 0                    # previews started and not yet answered
         self._in_flight: set[int] = set()
+        # Something happened outside a BlueBubbles poll (a send finished, the phone reported
+        # messages) that the merge and hide passes in _ingest_bb need to look at next time.
+        self._recheck = False
         self._roots_asked: set[str] = set()     # thread-starting messages already fetched once
         self._retry_at: dict[int, float] = {}
         self._mac_tries: dict[int, int] = {}
@@ -338,19 +341,27 @@ class Daemon:
             # Old history on first sync is not "new"; only recent incoming messages notify.
             if what == "new" and not n["from_me"] and time.time() - n["ts"] < 120:
                 fresh.append(rid)
-        if self.store.merge_orphans():
-            self._broadcast_threads()
-        for tid, rid in self.store.merge_local_sends():
-            self._broadcast({"ev": "messages", "thread": tid, "messages": [{"id": rid, "thread": tid, "hidden": True}]})
-        if self.store.learn_self():
-            self._identity_changed()
-        if newest:
-            cur = int(float(self.store.get_meta("bb_since_ms", "0") or 0))
-            self.store.set_meta("bb_since_ms", str(max(cur, int(newest))))
+        # Each poll looks back a minute, so most polls bring only messages we already have.
+        # The passes below scan the whole table: run them only when something moved.
+        cur = int(float(self.store.get_meta("bb_since_ms", "0") or 0))
+        advanced = bool(newest and int(newest) > cur)
+        recheck, self._recheck = self._recheck, False
+        if not changed and not roots and not advanced and not recheck:
+            return
+        if changed or recheck:
+            if self.store.merge_orphans():
+                self._broadcast_threads()
+            for tid, rid in self.store.merge_local_sends():
+                self._broadcast({"ev": "messages", "thread": tid, "messages": [{"id": rid, "thread": tid, "hidden": True}]})
+            if self.store.learn_self():
+                self._identity_changed()
+        if advanced:
+            self.store.set_meta("bb_since_ms", str(int(newest)))
         self.store.db.commit()
         self._after_ingest(changed, fresh)
         self._fetch_roots(roots)
-        self._hide_phone_only()
+        if changed or advanced or recheck:
+            self._hide_phone_only()
 
     def _hide_phone_only(self) -> None:
         """With the Mac connected, hide what only the phone reported and the Mac doesn't have."""
@@ -419,6 +430,8 @@ class Daemon:
                 fresh.append(rid)
             elif what == "new" and initial and time.time() - n["ts"] < 60:
                 fresh.append(rid)
+        if changed:
+            self._recheck = True
         self._after_ingest(changed, fresh)
 
     def _after_ingest(self, changed: dict, fresh: list[int]) -> None:
@@ -608,6 +621,7 @@ class Daemon:
                         self.store.ingest(n, "bluebubbles")
                 self._mac_tries.pop(rid, None)
                 self.store.set_status(rid, "sent", "", via="bluebubbles")
+                self._recheck = True
                 self._changed(o)
                 if self.bb_send_problem:
                     self.bb_send_problem = ""
@@ -665,6 +679,7 @@ class Daemon:
                     note = "Sent without the effect (your iPhone can't send effects over Bluetooth)"
                 self._mac_tries.pop(rid, None)
                 self.store.set_status(rid, "sent", note, via="iphone")
+                self._recheck = True
                 self._changed(o)
             elif _read_json(BB_CREDS, {}).get("url"):
                 self._queue(o, "Your iPhone didn't take it. Sends when BlueBubbles connects")
@@ -1042,6 +1057,9 @@ class Daemon:
         return True
 
     def _drop(self, c: Conn) -> None:
+        if c.watch:
+            GLib.source_remove(c.watch)
+            c.watch = 0
         if c in self.conns:
             self.conns.remove(c)
         try:
