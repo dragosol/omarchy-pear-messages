@@ -3221,6 +3221,8 @@ ShellRoot {
                                         }
                                         // read-only to Qt, typed into by Edit.key: see TextEdit.js
                                         readOnly: true
+                                        // a read-only TextEdit ignores the arrow keys, Home and End unless asked
+                                        selectByKeyboard: true
                                         cursorVisible: activeFocus
                                         ContextMenu.menu: null
                                         TapHandler { onTapped: composer.forceActiveFocus() }

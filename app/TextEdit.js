@@ -4,7 +4,9 @@
 // with no size limit and no deadline - so any app could stall this window just by
 // putting something on the clipboard. Read-only fields never look; this does their
 // editing instead: characters, Backspace and Delete (by word with Ctrl), cut, select
-// all, Enter. Paste goes through BoundedPaste. Cursor movement and selection stay Qt's.
+// all, Enter. Paste goes through BoundedPaste. Cursor movement and selection stay Qt's,
+// which for a read-only TextEdit needs selectByKeyboard: true (TextInput moves anyway).
+// That adds only keyboard selection: Qt reads the clipboard only for an editable field.
 .pragma library
 
 function stepBack(text, at) {

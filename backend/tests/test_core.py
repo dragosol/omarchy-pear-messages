@@ -2477,3 +2477,88 @@ class IdlePollTest(unittest.TestCase):
         self.assertEqual(c.watch, 0)
         self.assertIsNone(GLib.MainContext.default().find_source_by_id(watch))
         b.close()
+
+
+class ComposerKeysTest(unittest.TestCase):
+    """The composer is read-only to Qt (see TextEdit.js), and a read-only TextEdit ignores
+    the arrow keys, Home and End unless selectByKeyboard is set: the cursor could not move
+    without the mouse (#4)."""
+
+    APP = os.path.join(os.path.dirname(__file__), "..", "..", "app")
+
+    def test_composer_asks_for_keyboard_movement(self):
+        with open(os.path.join(self.APP, "shell.qml")) as fh:
+            body = fh.read()
+        composer = body[body.index("id: composer"):]
+        composer = composer[:composer.index("BoundedPaste { id: composerPaste")]
+        self.assertIn("readOnly: true", composer)
+        self.assertIn("selectByKeyboard: true", composer)
+
+    def test_keys_move_the_cursor(self):
+        import shutil
+        runner = shutil.which("qmltestrunner") or next(
+            (p for p in ("/usr/lib/qt6/bin/qmltestrunner", "/usr/lib64/qt6/bin/qmltestrunner") if os.path.exists(p)), None)
+        if not runner:
+            self.skipTest("needs qmltestrunner")
+        tmp = tempfile.mkdtemp()
+        shutil.copy(os.path.join(self.APP, "TextEdit.js"), tmp)
+        with open(os.path.join(tmp, "tst_keys.qml"), "w") as fh:
+            fh.write(COMPOSER_KEYS_QML)
+        out = subprocess.run([runner, "-input", os.path.join(tmp, "tst_keys.qml")], capture_output=True, text=True,
+                             env=dict(os.environ, QT_QPA_PLATFORM="offscreen"), timeout=60)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+
+
+# The composer's key setup from shell.qml, driven by Qt's own key events.
+COMPOSER_KEYS_QML = """
+import QtQuick
+import QtQuick.Controls
+import QtTest
+import "TextEdit.js" as Edit
+
+Item {
+    width: 400; height: 300
+    property int sent: 0
+    TextArea {
+        id: composer
+        width: 300; height: 100
+        textFormat: TextArea.PlainText
+        readOnly: true
+        selectByKeyboard: true
+        Keys.onPressed: function (ev) {
+            ev.accepted = Edit.key(composer, ev, {
+                multiline: true,
+                paste: () => {},
+                enter: function (e) { if (e.modifiers & Qt.ShiftModifier) return false; sent++; return true; }
+            }, { paste: StandardKey.Paste, selectAll: StandardKey.SelectAll, cut: StandardKey.Cut });
+        }
+    }
+    TestCase {
+        name: "ComposerKeys"; when: windowShown
+        function test_keys() {
+            composer.forceActiveFocus();
+            for (const ch of "hello world") keyClick(ch);
+            keyClick(Qt.Key_Left);
+            compare(composer.cursorPosition, 10, "Left");
+            keyClick(Qt.Key_Home);
+            compare(composer.cursorPosition, 0, "Home");
+            keyClick(Qt.Key_End);
+            compare(composer.cursorPosition, 11, "End");
+            keyClick(Qt.Key_Left, Qt.ControlModifier);
+            compare(composer.cursorPosition, 6, "Ctrl+Left");
+            keyClick(Qt.Key_Right, Qt.ShiftModifier);
+            keyClick(Qt.Key_Right, Qt.ShiftModifier);
+            compare(composer.selectedText, "wo", "Shift+Right");
+            keyClick("W");
+            compare(composer.text, "hello Wrld", "typing replaces the selection");
+            keyClick(Qt.Key_Return, Qt.ShiftModifier);
+            compare(composer.text, "hello W\\nrld", "Shift+Enter");
+            keyClick(Qt.Key_Up);
+            verify(composer.cursorPosition <= 7, "Up");
+            keyClick(Qt.Key_Return);
+            compare(sent, 1, "Enter sends");
+            verify(composer.readOnly);
+        }
+    }
+}
+"""
