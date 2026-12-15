@@ -39,10 +39,19 @@ function cutSelection(field) {
     return true;
 }
 
+// For Up and Down, Qt's cursor keeps the column it last went to by a key or a click. An
+// edit made here moves the cursor without that column following, so the next Up or Down
+// would land under where the cursor used to be. Selecting nothing, where the cursor now
+// is, makes Qt work the column out again.
+function settle(field) {
+    if (field.selectedText.length === 0) field.select(field.cursorPosition, field.cursorPosition);
+}
+
 // Puts `text` where the cursor is, over the selection if there is one.
 function insert(field, text) {
     cutSelection(field);
     field.insert(field.cursorPosition, text);
+    settle(field);
 }
 
 // actions: { paste(), enter(event) -> bool (true = handled), multiline }
@@ -78,5 +87,6 @@ function key(field, event, actions, std) {
     } else {
         return false;                       // movement, selection, copy: Qt's own
     }
+    settle(field);
     return true;
 }
